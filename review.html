@@ -559,7 +559,7 @@
   .batch-note { display: none; background: var(--white); border: 1px solid var(--border); border-left: 3px solid var(--forest-mid); border-radius: 12px; padding: 1rem 1.25rem; margin-bottom: 1.25rem; animation: fadeUp 0.5s ease both; }
   .batch-note-label { font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--forest-mid); margin-bottom: 6px; }
   .batch-note-text { font-size: 15px; color: var(--ink-mid); line-height: 1.6; white-space: pre-wrap; }
-  .not-accepted { display: none; background: var(--white); border: 1px solid var(--border); border-radius: 12px; padding: 1.1rem 1.25rem; margin-bottom: 1.5rem; animation: fadeUp 0.5s ease both; }
+  .not-accepted { display: none; background: var(--white); border: 1px solid var(--border); border-radius: 12px; padding: 1.1rem 1.25rem; margin: 1.5rem 0; animation: fadeUp 0.5s ease both; }
   .na-title { font-size: 15px; font-weight: 500; color: var(--ink); margin-bottom: 0.6rem; }
   .na-list { list-style: none; margin: 0 0 1rem; padding: 0; }
   .na-list li { display: flex; flex-direction: column; gap: 2px; padding: 8px 0; border-top: 1px solid var(--paper-dark); }
@@ -568,6 +568,9 @@
   .na-reason { font-size: 13px; color: var(--ink-light); }
   .na-pickup { display: flex; gap: 10px; align-items: flex-start; background: var(--alert-pale); border: 1.5px solid var(--alert); color: #7a1f1b; border-radius: 10px; padding: 12px 14px; font-size: 14px; font-weight: 600; line-height: 1.5; }
   .na-pickup svg { flex-shrink: 0; margin-top: 1px; color: var(--alert); }
+  .modal.na-modal { max-height: 85vh; overflow-y: auto; }
+  .na-modal .na-list li { padding: 6px 0; }
+  .na-modal .na-pickup { margin-bottom: 1.25rem; }
   .save-error { margin: 0 1.25rem 0.75rem; padding: 8px 12px; border-radius: 8px; background: #fdecea; color: #8a1f17; font-size: 13px; }
 </style>
 </head>
@@ -595,7 +598,6 @@
       <span class="intro-expiry">⏱ This link expires in 1 week</span>
     </div>
     <div class="batch-note" id="batch-note"></div>
-    <div class="not-accepted" id="not-accepted"></div>
     <div class="summary-card" id="summary-card" style="display:none;">
       <div class="summary-cell">
         <div class="summary-label">Store credit offer</div>
@@ -609,6 +611,7 @@
       </div>
     </div>
     <div class="items-list" id="items-list"></div>
+    <div class="not-accepted" id="not-accepted"></div>
   </div>
 </main>
 
@@ -633,6 +636,15 @@
   </div>
 </div>
 
+<!-- Items Not Accepted reminder — shown once, after the last item is decided -->
+<div class="modal-overlay" id="na-modal">
+  <div class="modal na-modal" role="dialog" aria-modal="true" aria-labelledby="na-modal-title">
+    <div class="modal-title" id="na-modal-title">One last thing</div>
+    <div id="na-modal-content"></div>
+    <button class="btn-modal-confirm" onclick="closeNaModal()">Got it</button>
+  </div>
+</div>
+
 <script>
 const SUPABASE_URL = 'https://ehzcymnztsbbroxzcidq.supabase.co';
 const SUPABASE_ANON_KEY = 'sb_publishable_inbwheC0ne9Frtu6NFkcAg_LnU7xE9I';
@@ -644,6 +656,9 @@ const selections = {};
 const approvedItems = {};
 const declinedItems = {};
 let returnModalShown = false;
+let returnModalOpen = false;
+let naModalShown = false;
+let pendingRequests = 0;
 
 function showError() {
   document.getElementById('loading').style.display = 'none';
@@ -896,6 +911,7 @@ function revertUI(airtableId, message) {
 }
 
 async function sendDecisions(decisions) {
+  pendingRequests++;
   try {
     const out = await portal({ action: 'decide', decisions });
     for (const d of decisions) {
@@ -910,7 +926,24 @@ async function sendDecisions(decisions) {
   } catch (e) {
     console.error(e);
     for (const d of decisions) revertUI(d.asset_id, "We couldn't save that. Please check your connection and try again.");
+  } finally {
+    pendingRequests--;
+    maybeShowNaModal();
   }
+}
+
+// Once every item is decided and saved, make sure the customer sees what we couldn't take
+function maybeShowNaModal() {
+  const na = (window._batch && window._batch.not_accepted) || [];
+  if (naModalShown || returnModalOpen || pendingRequests > 0 || !na.length) return;
+  if (window._items.some(i => !approvedItems[i.airtable_id] && !declinedItems[i.airtable_id])) return;
+  naModalShown = true;
+  document.getElementById('na-modal-content').innerHTML = notAcceptedHtml(na, false);
+  setTimeout(() => document.getElementById('na-modal').classList.add('show'), 600);
+}
+
+function closeNaModal() {
+  document.getElementById('na-modal').classList.remove('show');
 }
 
 function approveItem(airtableId) {
@@ -927,12 +960,13 @@ function declineItem(airtableId) {
   declinedItems[airtableId] = true;
   showDeclinedUI(airtableId);
   updateStickyBar();
-  sendDecisions([{ asset_id: airtableId, choice: 'Return' }]);
 
   if (!returnModalShown) {
     returnModalShown = true;
+    returnModalOpen = true;
     setTimeout(() => document.getElementById('return-modal').classList.add('show'), 450);
   }
+  sendDecisions([{ asset_id: airtableId, choice: 'Return' }]);
 }
 
 async function approveAll() {
@@ -953,6 +987,8 @@ async function approveAll() {
 
 function closeReturnModal() {
   document.getElementById('return-modal').classList.remove('show');
+  returnModalOpen = false;
+  maybeShowNaModal();
 }
 
 function toggleApproved(airtableId) {
@@ -975,6 +1011,16 @@ async function submitNote(airtableId) {
   try { await portal({ action: 'note', asset_id: airtableId, text }); } catch (e) { console.error('Note failed:', e); }
 }
 
+function notAcceptedHtml(na, withReasons) {
+  return `
+      <div class="na-title">We were unable to accept the following items:</div>
+      <ul class="na-list">${na.map(r => `<li><span class="na-name">${escapeHtml(r.item_name)}</span>${withReasons && r.reason ? `<span class="na-reason">${escapeHtml(r.reason)}</span>` : ''}</li>`).join('')}</ul>
+      <div class="na-pickup" role="alert">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="7" x2="12" y2="13"/><circle cx="12" cy="17" r="0.6" fill="currentColor"/></svg>
+        <span>If you'd like any of these items back, please pick them up within 7 days, or reach out to arrange shipping. Items not picked up after 7 days will be donated.</span>
+      </div>`;
+}
+
 // Batch note + Items Not Accepted (staff-entered, shown read-only)
 function renderBatchInfo(batch) {
   if (batch.customer_note) {
@@ -985,13 +1031,7 @@ function renderBatchInfo(batch) {
   const na = batch.not_accepted || [];
   if (na.length) {
     const el = document.getElementById('not-accepted');
-    el.innerHTML = `
-      <div class="na-title">We were unable to accept the following items:</div>
-      <ul class="na-list">${na.map(r => `<li><span class="na-name">${escapeHtml(r.item_name)}</span>${r.reason ? `<span class="na-reason">${escapeHtml(r.reason)}</span>` : ''}</li>`).join('')}</ul>
-      <div class="na-pickup" role="alert">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="7" x2="12" y2="13"/><circle cx="12" cy="17" r="0.6" fill="currentColor"/></svg>
-        <span>If you'd like any of these items back, please pick them up within 7 days. Items not picked up after 7 days will be donated.</span>
-      </div>`;
+    el.innerHTML = notAcceptedHtml(na, true);
     el.style.display = 'block';
   }
 }
